@@ -37,8 +37,8 @@ STATE ✓ 2026-11-22｜SCOPE 单文件宿主 `cli-agent.py`：对话循环、压
 |---|---|---|
 | API_URL | `http://127.0.0.1:3050/v1/chat/completions` | 本地反代；云端镜像版为 `api.deepseek.com` |
 | MODEL | `deepseek/deepseek-v4-flash` | CC 上游模型 ID（`vendor/model`） |
-| MAX_TOK | 524288 | 压缩阈值（usage 超此值触发），非输出上限 |
-| MAX_OUT | 32768 | 输出 max_tokens；压缩请求用 `MAX_OUT//4` |
+| MAX_CTX | 512000 | 上下文压缩阈值（usage 超此值触发）；512000+32768=544768 需小于服务 `-c` |
+| MAX_TOK | 32768 | 单次输出 max_tokens；压缩请求用 `MAX_TOK//4` |
 | MAX_READ | 30000 | 工具结果回读截断，超出追加 `[已省略 N 字符]` |
 | MAX_CMD | 6000 | 单条命令字符上限，超出不执行 |
 | REASONING_EFFORT | high | 请求体 `reasoning_effort` |
@@ -82,7 +82,7 @@ while True:
     while True:
         if need_compress: ...          # 见「压缩」
         resp = llm(build_context(mem_hist, summaries))
-        if resp.usage > MAX_TOK: need_compress = True
+        if resp.usage > MAX_CTX: need_compress = True
         if tool_calls: RUN 执行并回填; continue
         break
 ```
@@ -110,10 +110,10 @@ while True:
 
 | 项 | 值 |
 |---|---|
-| 触发 | `usage > MAX_TOK`，或连续 10 次 API 失败，或 `Ctrl+X` |
+| 触发 | `usage > MAX_CTX`，或连续 10 次 API 失败，或 `Ctrl+X` |
 | 切点 | 最后一个 user 消息之前；其后的历史保留 |
 | 产物 | `"[历史背景]:" + 新快照`，append 到 `summaries`，旧快照不可变 |
-| 请求 | 复用完整前缀（最大化 KV 命中）、非流式、`think=False`、`max_tokens=MAX_OUT//4` |
+| 请求 | 复用完整前缀（最大化 KV 命中）、非流式、`think=False`、`max_tokens=MAX_TOK//4` |
 
 ## 安全
 

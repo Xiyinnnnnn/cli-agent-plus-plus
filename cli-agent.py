@@ -70,8 +70,8 @@ TOOLS = [{
 
 API_URL = "https://api.deepseek.com/chat/completions"
 MODEL   = "deepseek-flash"
-MAX_TOK = 524288
-MAX_OUT = 32768
+MAX_CTX = 512000
+MAX_TOK = 32768
 MAX_READ = 30000
 MAX_CMD = 6000
 REASONING_EFFORT = "high"
@@ -208,7 +208,7 @@ def _md_flush():
     _mdb, _mdl, _mdf = _mdb + _mdl, "", False
     _md_emit()
 
-def llm(messages, with_tools=True, stream=True, max_tokens=MAX_OUT, think=True):
+def llm(messages, with_tools=True, stream=True, max_tokens=MAX_TOK, think=True):
     body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens}
     if think:
         body["reasoning_effort"] = REASONING_EFFORT
@@ -396,7 +396,7 @@ def compress(hist, summaries=None):
     msgs.append({"role": "user", "content": "[总结所有]"})
     for _ in range(10):
         print("正在压缩", flush=True)
-        resp = llm([{"role": "system", "content": SYSTEM}] + msgs, with_tools=False, stream=False, max_tokens=MAX_OUT // 4, think=False)
+        resp = llm([{"role": "system", "content": SYSTEM}] + msgs, with_tools=False, stream=False, max_tokens=MAX_TOK // 4, think=False)
         if isinstance(resp, dict) and resp.get("choices"):
             c = resp["choices"][0]["message"]["content"]
             if c:
@@ -648,7 +648,7 @@ def main():
                         continue
                     break
                 usage = (resp.get("usage") or {}).get("total_tokens", 0)
-                if usage > MAX_TOK:
+                if usage > MAX_CTX:
                     need_compress = True
                 msg = resp.get("choices", [{}])[0].get("message", {})
                 content, tcs = msg.get("content") or "", msg.get("tool_calls") or []

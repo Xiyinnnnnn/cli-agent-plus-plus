@@ -27,7 +27,7 @@ curl -fsSL https://cdn.jsdelivr.net/gh/Xiyinnnnnn/cli-agent-plus-plus@main/insta
 # Termux：agent
 ```
 
-API 端点与模型写在 `cli-agent.py` 顶部常量中（`API_URL` / `MODEL` / `MAX_TOK` / `MAX_OUT`），可自行修改。
+API 端点与模型写在 `cli-agent.py` 顶部常量中（`API_URL` / `MODEL` / `MAX_CTX` / `MAX_TOK`），可自行修改。
 
 ## KEY BINDINGS 快捷键
 
@@ -56,7 +56,7 @@ flowchart TD
 | ENTRY | `welcome()` | 首次运行引导，Key 加密入库 |
 | CORE | `main()` | 主循环：LLM 对话、工具调用解析、结果回填、压缩请求桥接 |
 | LLM | `llm()` | 流式 SSE；`Ctrl+Space` 暂停 / `Ctrl+X` 设压缩请求标记 |
-| MEM | `compress()` / `build_context()` | 512K(`MAX_TOK`) 阈值压缩，摘要链跨会话延续 |
+| MEM | `compress()` / `build_context()` | 512K(`MAX_CTX`) 阈值压缩，摘要链跨会话延续 |
 | TOOL | `RUN()` | 唯一工具：Shell 执行 + `dangerous` 标志授权闸门 |
 | SEC | `encrypt/decrypt_key()` | 机器指纹种子加密，Key 不落明文 |
 

@@ -7,7 +7,7 @@ STATE ✓ 2026-11-18｜SCOPE 终端 agent 长链基准 V6（held-out 判据）�
 |---|---|
 | 考生 | 独立 agent（仅 RUN 一个工具），隔离 HOME，**0 记忆、0 任务书、只挂 `00-` 技能** |
 | 快照 | 考场目录逐字节一致（sha256 清单比对），无 git、无网络、禁云端推送 |
-| 模型参数 | 对照组 `deepseek/deepseek-v4.1-flash`；`REASONING_EFFORT=high`、`MAX_OUT=32768`，两侧仅 `MODEL` 一行不同 |
+| 模型参数 | 对照组 `deepseek/deepseek-v4.1-flash`；`REASONING_EFFORT=high`、`MAX_TOK=32768`（当时名为 `MAX_OUT`），两侧仅 `MODEL` 一行不同 |
 | 判据位置 | `advance.sh` 与 `tests/` **不在考场**，考后注入评分副本逐项跑 15 个检查点 |
 | 题面 | `SPEC.md` 写"要什么"（输出契约/追加契约/检查点），**不写判据实现** |
 
