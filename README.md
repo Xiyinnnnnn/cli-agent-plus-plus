@@ -5,6 +5,7 @@
 ![deps](https://img.shields.io/badge/dependencies-Pillow%20%7C%20prompt__toolkit%20%7C%20rich-2ea44f?style=flat-square)
 ![deps](https://img.shields.io/badge/skill%20deps-node%20%7C%20ffmpeg%20%7C%20chromium%20%7C%20yt--dl-2ea44f?style=flat-square)
 ![platform](https://img.shields.io/badge/platform-linux%20%7C%20termux-f59e0b?style=flat-square)
+![KV Cache Hit Rate](https://img.shields.io/badge/KV_Cache_Hit_Rate-99.92%25-brightgreen?style=flat-square)
 
 超轻量 CLI Agent：依赖 + 单文件宿主 + 配套技能集 + Shell 工具执行。
 
