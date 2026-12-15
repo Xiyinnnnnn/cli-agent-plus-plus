@@ -1,4 +1,4 @@
-import select, json, os, signal, subprocess, sys, time, urllib.request, base64, hashlib, zlib, struct, io
+import select, json, os, signal, subprocess, sys, time, urllib.request, base64, hashlib, zlib, struct, io, threading, termios, tty
 import readline
 try:
     from PIL import Image as _PIL
@@ -108,6 +108,23 @@ def input_yn(prompt, timeout):
     return r.strip()
 
 def confirm_block(cmd):
+    with _kb_lock:
+        _cbfd = None
+        try:
+            if sys.stdin.isatty():
+                _cbfd = sys.stdin.fileno()
+                if _kb_old is not None:
+                    termios.tcsetattr(_cbfd, termios.TCSADRAIN, _kb_old)
+        except Exception:
+            _cbfd = None
+        try:
+            return _confirm_block_inner(cmd)
+        finally:
+            if _cbfd is not None:
+                try: tty.setcbreak(_cbfd)
+                except Exception: pass
+
+def _confirm_block_inner(cmd):
     try:
         if sys.stdin.isatty():
             import termios as _tm
@@ -228,25 +245,8 @@ def llm(messages, with_tools=True, stream=True, max_tokens=MAX_TOK, think=True):
         if not stream:
             return json.loads(resp.read().decode("utf-8"))
         tool_calls, finish, thinking, reasoning = {}, None, False, ""
-        import select, termios, tty
-        fd = sys.stdin.fileno()
-        if sys.stdin.isatty():
-            old = termios.tcgetattr(fd)
-        else:
-            old = None
         try:
-            if old is not None:
-                tty.setcbreak(fd)
             for raw in resp:
-                if old is not None:
-                    r, _, _ = select.select([sys.stdin], [], [], 0)
-                    if r:
-                        ch = os.read(fd, 1)
-                        if ch == b"\x00":
-                            raise _StopLoop
-                        if ch == b"\x18":
-                            global _compress_requested
-                            _compress_requested = True
                 line = raw.decode("utf-8", "ignore").strip()
                 if not line.startswith("data:"):
                     continue
@@ -295,8 +295,6 @@ def llm(messages, with_tools=True, stream=True, max_tokens=MAX_TOK, think=True):
             return {"choices": [{"message": message, "finish_reason": finish}], "usage": usage}
         finally:
             _md_flush()
-            if old is not None:
-                termios.tcsetattr(fd, termios.TCSADRAIN, old)
     except urllib.error.HTTPError as e:
         print(f"\n[API错误 {e.code}] {e.read().decode('utf-8','ignore')[:300]}")
         if content:
@@ -448,13 +446,8 @@ def RUN(args):
         return "[超出上限] %d>%d 字符，请分块" % (len(cmd), MAX_CMD)
     if args.get("dangerous") and not confirm_block(cmd):
         return "[已拒绝] 危险命令未执行"
-    import select, termios, tty
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd) if sys.stdin.isatty() else None
     try:
-        if old:
-            tty.setcbreak(fd)
-        p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        p = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         global _proc; _proc = p
         out, err = bytearray(), bytearray()
         dl, oo, oe = time.time() + 3600, True, True
@@ -465,17 +458,9 @@ def RUN(args):
             watch = []
             if oo: watch.append(p.stdout)
             if oe: watch.append(p.stderr)
-            if old: watch.append(sys.stdin)
             r, _, _ = select.select(watch, [], [], 0.1)
             if p.poll() is not None and not r:
                 break
-            if old and sys.stdin in r:
-                ch = os.read(fd, 1)
-                if ch == b"\x00":
-                    _kp(p); raise _StopLoop
-                if ch == b"\x18":
-                    global _compress_requested
-                    _compress_requested = True
             if oo and p.stdout in r:
                 d = os.read(p.stdout.fileno(), 65536)
                 if d: out += d
@@ -492,10 +477,6 @@ def RUN(args):
     except Exception as e:
         return f"执行失败: {e}"
     finally:
-        if old:
-            try: termios.tcflush(fd, termios.TCIFLUSH)
-            except Exception: pass
-            termios.tcsetattr(fd, termios.TCSADRAIN, old)
         if _proc is not None:
             _kp(_proc); _proc = None
 TOOL_IMPL = {name.lower(): RUN for name in TOOL_ALIASES}
@@ -522,6 +503,8 @@ def _kp(p):
         if p.poll() is None:
             os.killpg(p.pid, signal.SIGKILL)
         p.wait()
+    except _StopLoop:
+        raise
     except Exception:
         pass
 
@@ -529,8 +512,12 @@ _proc = None
 _compress_requested = False
 
 def _stop(s, f):
-    if _proc is not None:
-        _kp(_proc)
+    p = _proc
+    if p is not None:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            pass
     raise _StopLoop
 
 _pt_session = None
@@ -575,6 +562,58 @@ def _read_input():
     return _pt_session.prompt("\n你> ")
 
 
+_kb_lock = threading.Lock()
+_kb_old = None
+
+class _kb_guard:
+    def __enter__(self):
+        global _kb_old
+        self._fd = None; self._th = None; self._old = None
+        self._stop = threading.Event()
+        if not sys.stdin.isatty():
+            return self
+        fd = self._fd = sys.stdin.fileno()
+        self._old = termios.tcgetattr(fd)
+        _kb_old = self._old
+        tty.setcbreak(fd)
+        stop_ev, main_tid = self._stop, threading.main_thread().ident
+        def watch():
+            while not stop_ev.is_set():
+                with _kb_lock:
+                    if stop_ev.is_set():
+                        break
+                    try:
+                        r, _, _ = select.select([fd], [], [], 0.05)
+                    except Exception:
+                        r = []
+                    if r:
+                        try:
+                            ch = os.read(fd, 1)
+                        except Exception:
+                            ch = b""
+                        if ch == b"\x00":
+                            signal.pthread_kill(main_tid, signal.SIGUSR1)
+                        elif ch == b"\x18":
+                            global _compress_requested
+                            _compress_requested = True
+                time.sleep(0.01)
+        self._th = threading.Thread(target=watch, daemon=True)
+        self._th.start()
+        return self
+
+    def __exit__(self, et, ev, tb):
+        global _kb_old
+        self._stop.set()
+        if self._th is not None:
+            self._th.join(timeout=1.0)
+        if self._fd is not None:
+            try: termios.tcflush(self._fd, termios.TCIFLUSH)
+            except Exception: pass
+            try: termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old)
+            except Exception: pass
+        _kb_old = None
+        return False
+
 def main():
     global API_KEY, mem_hist, _compress_requested
     if not API_KEY:
@@ -609,86 +648,87 @@ def main():
             pass
         mem_hist.append({"role": "user", "content": q})
 
-        try:
-            retry = 0
-            empty = 0
-            while True:
-                if _compress_requested:
-                    need_compress = True
-                    _compress_requested = False
-                if need_compress:
-                    last_u = max(i for i, m in enumerate(mem_hist) if m["role"] == "user")
-                    if last_u == 0:
-                        need_compress = False
-                    else:
-                        ns = compress(mem_hist[:last_u], summaries)
-                        if ns is None:
+        with _kb_guard():
+            try:
+                retry = 0
+                empty = 0
+                while True:
+                    if _compress_requested:
+                        need_compress = True
+                        _compress_requested = False
+                    if need_compress:
+                        last_u = max(i for i, m in enumerate(mem_hist) if m["role"] == "user")
+                        if last_u == 0:
                             need_compress = False
+                        else:
+                            ns = compress(mem_hist[:last_u], summaries)
+                            if ns is None:
+                                need_compress = False
+                                break
+                            summaries.append(ns)
+                            mem_hist = mem_hist[last_u:]
+                            need_compress = False
+                            retry = 0
+                            print("\n[已压缩，继续]", flush=True)
+                    resp = llm(build_context(mem_hist, summaries))
+                    if resp is None:
+                        retry += 1
+                        if retry > 10:
+                            last_u = max(i for i, m in enumerate(mem_hist) if m["role"] == "user")
+                            if last_u > 0:
+                                need_compress = True
+                                continue
                             break
-                        summaries.append(ns)
-                        mem_hist = mem_hist[last_u:]
-                        need_compress = False
-                        retry = 0
-                        print("\n[已压缩，继续]", flush=True)
-                resp = llm(build_context(mem_hist, summaries))
-                if resp is None:
-                    retry += 1
-                    if retry > 10:
+                        time.sleep(5)
+                        continue
+                    if resp == "API_ERROR":
                         last_u = max(i for i, m in enumerate(mem_hist) if m["role"] == "user")
                         if last_u > 0:
                             need_compress = True
                             continue
                         break
-                    time.sleep(5)
-                    continue
-                if resp == "API_ERROR":
-                    last_u = max(i for i, m in enumerate(mem_hist) if m["role"] == "user")
-                    if last_u > 0:
+                    usage = (resp.get("usage") or {}).get("total_tokens", 0)
+                    if usage > MAX_CTX:
                         need_compress = True
+                    msg = resp.get("choices", [{}])[0].get("message", {})
+                    content, tcs = msg.get("content") or "", msg.get("tool_calls") or []
+                    rc = msg.get("reasoning_content")
+                    if resp.get("truncated"):
+                        retry += 1
+                        if retry > 10:
+                            break
+                        time.sleep(5)
                         continue
-                    break
-                usage = (resp.get("usage") or {}).get("total_tokens", 0)
-                if usage > MAX_CTX:
-                    need_compress = True
-                msg = resp.get("choices", [{}])[0].get("message", {})
-                content, tcs = msg.get("content") or "", msg.get("tool_calls") or []
-                rc = msg.get("reasoning_content")
-                if resp.get("truncated"):
-                    retry += 1
-                    if retry > 10:
-                        break
-                    time.sleep(5)
-                    continue
-                if tcs:
-                    am = {"role": "assistant", "content": content or None, "tool_calls": tcs}
+                    if tcs:
+                        am = {"role": "assistant", "content": content or None, "tool_calls": tcs}
+                        if rc: am["reasoning_content"] = rc
+                        mem_hist.append(am)
+                        for tc in tcs:
+                            name = tc["function"]["name"]
+                            try:
+                                args = json.loads(tc["function"].get("arguments") or "{}")
+                            except json.JSONDecodeError:
+                                args = {}
+                            print(f"\n[工具] {name} {args.get('explain','')} | {args.get('command','')[:100]}")
+                            impl = TOOL_IMPL.get(name.lower())
+                            result = impl(args) if impl else f"未知工具 {name}"
+                            mem_hist.append({"role": "tool", "tool_call_id": tc.get("id"), "content": str(result)})
+                        continue
+                    if not content:
+                        empty += 1
+                        if empty > 3:
+                            break
+                        time.sleep(1)
+                        continue
+                    if content: print()
+                    am = {"role": "assistant", "content": content}
                     if rc: am["reasoning_content"] = rc
                     mem_hist.append(am)
-                    for tc in tcs:
-                        name = tc["function"]["name"]
-                        try:
-                            args = json.loads(tc["function"].get("arguments") or "{}")
-                        except json.JSONDecodeError:
-                            args = {}
-                        print(f"\n[工具] {name} {args.get('explain','')} | {args.get('command','')[:100]}")
-                        impl = TOOL_IMPL.get(name.lower())
-                        result = impl(args) if impl else f"未知工具 {name}"
-                        mem_hist.append({"role": "tool", "tool_call_id": tc.get("id"), "content": str(result)})
-                    continue
-                if not content:
-                    empty += 1
-                    if empty > 3:
-                        break
-                    time.sleep(1)
-                    continue
-                if content: print()
-                am = {"role": "assistant", "content": content}
-                if rc: am["reasoning_content"] = rc
-                mem_hist.append(am)
-                break
-        except _StopLoop:
-            print("\x1b[0m", end="")
-        except Exception as e:
-            print(f"\n[内部错误] {type(e).__name__}: {e}")
+                    break
+            except _StopLoop:
+                print("\x1b[0m", end="")
+            except Exception as e:
+                print(f"\n[内部错误] {type(e).__name__}: {e}")
 
 if __name__ == "__main__":
     main()

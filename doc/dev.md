@@ -79,12 +79,13 @@ mem_hist = []; summaries = []
 while True:
     q = input()                       # 0x00 清缓冲 / 0x18 置压缩标志
     mem_hist.append(user q)
-    while True:
-        if need_compress: ...          # 见「压缩」
-        resp = llm(build_context(mem_hist, summaries))
-        if resp.usage > MAX_CTX: need_compress = True
-        if tool_calls: RUN 执行并回填; continue
-        break
+    with _kb_guard():                  # 提交后全程由守护线程听键
+        while True:
+            if need_compress: ...      # 见「压缩」
+            resp = llm(build_context(mem_hist, summaries))
+            if resp.usage > MAX_CTX: need_compress = True
+            if tool_calls: RUN 执行并回填; continue
+            break
 ```
 
 ## 空响应重试
@@ -131,6 +132,7 @@ while True:
 | 项 | 行为 |
 |---|---|
 | 预输入 | 进闸门前 `tcflush(TCIFLUSH)`，防"没看提示就被放行" |
+| 互斥 | 闸门整体持 `_kb_lock`，守护线程不读 fd；进门前把终端从 cbreak 切回 `_kb_old`，出门恢复 cbreak |
 | 归一化 | NFKC + strip + lower，全角 `ｙ/ｎ` 等效半角 |
 | 接受 | `y` / `yes` + 回车；单键不算 |
 | 超时 | `AUTH_TIMEOUT` 秒无输入 → 拒绝 |
@@ -141,14 +143,16 @@ while True:
 | 函数 | 职责 |
 |---|---|
 | main | 交互循环、压缩调度、工具回填 |
-| llm | OpenAI 兼容流式请求；`select` 轮询 stdin 支持中断 |
+| llm | OpenAI 兼容流式请求；不碰终端，中断由 `_kb_guard` 的信号打断 |
 | _md_feed / _md_flush | 流式正文按空行切块，围栏内不切；整块交 `rich` 渲染，缺 rich 或渲染异常退回原样打印；公式不处理，靠 `SYSTEM` 的 `[MUST] 公式→Unicode` |
 | build_context | `SYSTEM` + 快照链 + `mem_hist` |
 | compress | 历史 → 新快照（append-only） |
 | sanitize_hist | 丢弃 tool_calls 与 tool 回填不配对的消息段 |
 | confirm_block | 授权闸门 |
-| RUN | 执行命令，边读边响应中断 |
-| _kp | 无条件 `killpg(SIGKILL)` 回收整组 |
+| RUN | 执行命令（`stdin=DEVNULL` 隔离子进程），边读边回传；不碰终端 |
+| _kp | 无条件 `killpg(SIGKILL)` 回收整组；只在 RUN 的 `finally` 调用 |
+| _kb_guard | 上下文管理器：`setcbreak` + 守护线程轮询 stdin（`0x00`→`pthread_kill` 主线程 `SIGUSR1`，`0x18`→置压缩标志）；退出停线程并复位终端 |
+| _stop | `SIGUSR1` 处理：`killpg` 强杀当前子进程组后 `raise _StopLoop`，**不 wait** |
 | _img / _shrink / _shrink_raw / _dec / _enc | 图片编码，自研无外部依赖 |
 | load/save_api_key | `key.bin` 读写（machine-id XOR + base64） |
 
@@ -164,6 +168,7 @@ while True:
 | 闸门 | `confirm_block`，`tcflush` 与 NFKC 两处不回退 |
 | 判定权 | 只动 `SYSTEM` 的 `[SAFETY]` 段与 `TOOLS` 的 `dangerous` 描述 |
 | 压缩 | `compress` / `build_context` / `main` 压缩段，三处联动 |
+| 暂停 / 键盘 | `_kb_guard` / `_stop` / `_kb_lock`；顶层 import 必须有 `termios, tty` |
 | 图片 | `_img` 系列 |
 | 输出渲染 | `_md_feed` / `_md_flush`；思维链不渲染，`mem_hist` 里仍存原始 markdown |
 
@@ -183,7 +188,7 @@ PY
 | 项 | 值 |
 |---|---|
 | 会话 | 新终端 = 新对话；`mem_hist` 纯内存，不落盘 |
-| 中断 | 流式收包与命令执行期间均 `select` 0s 轮询 stdin |
+| 中断 | 提交后由 `_kb_guard` 守护线程轮询 stdin，`pthread_kill(主线程, SIGUSR1)` 打断 `urlopen` / 流式读行 / `time.sleep` / `p.wait` |
 | 命令超时 | 3600s，超时整组 kill |
 | 大文件写入 | 分块追加（单条命令受 `MAX_CMD` 限） |
 | 注释 | 源码零注释，解释只在本文件 |
@@ -192,6 +197,9 @@ PY
 
 | 现象 | 原因 | 处置 |
 |---|---|---|
+| 暂停后宿主还活着但不回提示符、不再吃键盘 | 信号处理函数里调 `_kp` → `p.wait()`，与主线程阻塞中的 `Popen.wait()` 抢同一把非重入 `_waitpid_lock` | `_stop` 只 `killpg` 不 wait；回收交 RUN 的 `finally` |
+| 单轮对话按 Ctrl+X 无反应 | 压缩切点在最后一个 user 之前，`last_u==0` 时无可压缩历史 | 至少两轮；非 bug |
+| 闸门里 Y/N 首字母被吞 | 守护线程与 prompt_toolkit 同读一个 fd | 闸门整体持 `_kb_lock` 并临时切回 cooked |
 | 授权按 `y` 毫无反应 | 主进程退出后孙进程仍持有 tty 读走输入 | `_kp` 无条件 `killpg`，不加 `poll()` 守卫 |
 | 未闭合引号导致主循环退出 | `shlex.split` 抛 `ValueError` | `q=_img(q)` 的 try/except 按纯文本处理 |
 | 压缩后图片丢失 | 快照只存文本 | 图片原文只保留在 `mem_hist` 未压缩段 |
