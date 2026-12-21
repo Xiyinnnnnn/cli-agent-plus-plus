@@ -39,7 +39,7 @@ STATE ✓ 2026-11-22｜SCOPE 单文件宿主 `cli-agent.py`：对话循环、压
 | MODEL | `deepseek/deepseek-v4-flash` | CC 上游模型 ID（`vendor/model`） |
 | MAX_CTX | 512000 | 上下文压缩阈值（usage 超此值触发）；512000+32768=544768 需小于服务 `-c` |
 | MAX_TOK | 32768 | 单次输出 max_tokens；压缩请求用 `MAX_TOK//4` |
-| MAX_READ | 30000 | 工具结果回读截断，超出追加 `[已省略 N 字符]` |
+| MAX_READ | 24000 | 工具结果回读截断，超出追加 `[已省略 N 字符]` |
 | MAX_CMD | 20000 | 单条命令字符上限，超出不执行 |
 | REASONING_EFFORT | high | 请求体 `reasoning_effort` |
 | AUTH_TIMEOUT | 30 | 授权等待秒数；≤0 不设超时（非 tty 仍用 `input()`） |
