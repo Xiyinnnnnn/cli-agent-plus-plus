@@ -22,6 +22,8 @@ STATE ✓ 2026-11-22｜SCOPE 单文件宿主 `cli-agent.py`：对话循环、压
 | `~/.config/cli-agent/memory/` | 结论、实测数字、坑 |
 | `~/.config/cli-agent/taskbook/` | 多步任务进度与证据 |
 | `~/.config/cli-agent/key.bin` | 加密 API Key（机器绑定） |
+| `~/work/` | 任务工作区（宿主启动时 `os.makedirs` 确保存在，常量 `WORK_DIR`） |
+| `~/tmp/` | 临时目录；宿主**不建**，由用户自建，缺失时告诉用户 |
 
 ## 位置
 
